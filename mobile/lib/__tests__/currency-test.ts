@@ -1,7 +1,4 @@
-// Mirrors frontend/src/lib/currency.test.ts (spec 11). Keep the cases in sync
-// with the web suite; only the imports differ (jest vs vitest, and Currency is
-// imported from @/constants/type rather than declared in the lib).
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import { Currency } from '@/constants/type';
 import {
   convertCurrency,
@@ -10,7 +7,9 @@ import {
   getFlagEmoji,
   formatAmount,
   formatAmountInput,
+  formatAmountInputWhileTyping,
   parseAmountInput,
+  carryAmountInput,
 } from '@/lib/currency';
 
 // Realistic rates. Fiat rate = units per 1 USD; crypto rate = USD price of 1 unit.
@@ -74,10 +73,25 @@ describe('convertCurrency', () => {
     expect(convertCurrency(100, zeroCrypto, USD)).toBeNull();
     expect(convertCurrency(100, negFiat, USD)).toBeNull();
   });
+
+  it.each([NaN, Infinity, -Infinity])('rejects non-finite rates (%s)', (rate) => {
+    expect(convertCurrency(100, { ...USD, rate }, EUR)).toBeNull();
+    expect(convertCurrency(100, USD, { ...EUR, rate })).toBeNull();
+    expect(getDescriptionRate({ ...EUR, rate }, USD)).toBeNull();
+    expect(getDescription({ ...USD, rate }, { ...USD, rate })).toBe('Rate unavailable for USD');
+  });
+
+  it('rejects overflowing conversion results', () => {
+    expect(convertCurrency(Number.MAX_VALUE, USD, JPY)).toBeNull();
+  });
+
+  it('does not treat a shared ticker as the same asset', () => {
+    expect(convertCurrency(100, USD, { ...BTC, code: 'USD' })).toBeCloseTo(100 / BTC.rate);
+  });
 });
 
 describe('getDescriptionRate consistency with convertCurrency', () => {
-  const pairs: Array<[Currency, Currency, string]> = [
+  const pairs: [Currency, Currency, string][] = [
     [USD, EUR, 'fiat base / fiat currency'],
     [USD, BTC, 'fiat base / crypto currency'],
     [JPY, BTC, 'fiat base / crypto currency (tiny)'],
@@ -131,9 +145,9 @@ describe('formatAmount', () => {
     expect(formatAmount(0)).toBe('0.00');
   });
 
-  it('formats non-finite as "0.00"', () => {
-    expect(formatAmount(NaN)).toBe('0.00');
-    expect(formatAmount(Infinity)).toBe('0.00');
+  it('marks non-finite amounts as unavailable', () => {
+    expect(formatAmount(NaN)).toBe('—');
+    expect(formatAmount(Infinity)).toBe('—');
   });
 });
 
@@ -144,9 +158,9 @@ describe('formatAmountInput', () => {
     expect(formatAmountInput('3136263')).toBe('3,136,263');
   });
 
-  it('re-formats text that already contains separators (further typing / paste)', () => {
-    expect(formatAmountInput('1,0000')).toBe('10,000');
-    expect(formatAmountInput('1,234,5')).toBe('12,345');
+  it('preserves valid pasted grouping', () => {
+    expect(formatAmountInput('1,000', 'en-US')).toBe('1,000');
+    expect(formatAmountInput('1,234,567', 'en-US')).toBe('1,234,567');
   });
 
   it('keeps typed decimals verbatim, without grouping or padding', () => {
@@ -159,15 +173,76 @@ describe('formatAmountInput', () => {
     expect(formatAmountInput('.5')).toBe('0.5');
   });
 
-  it('strips extra decimal points, leading zeros, and non-numeric characters', () => {
-    expect(formatAmountInput('1.2.3')).toBe('1.23');
+  it('preserves malformed text for validation instead of changing its value', () => {
+    expect(formatAmountInput('1.2.3')).toBe('1.2.3');
     expect(formatAmountInput('007')).toBe('7');
-    expect(formatAmountInput('12ab')).toBe('12');
+    expect(formatAmountInput('12ab')).toBe('12ab');
   });
 
-  it('returns empty for empty or fully invalid input', () => {
+  it('keeps empty input empty', () => {
     expect(formatAmountInput('')).toBe('');
-    expect(formatAmountInput('abc')).toBe('');
+    expect(formatAmountInput('abc')).toBe('abc');
+  });
+
+  it.each([
+    ['1,5', 'en-US', '1.5', 1.5],
+    ['1.234,56', 'en-US', '1,234.56', 1234.56],
+    ['1.234,56', 'de-DE', '1.234,56', 1234.56],
+    ['1,234.56', 'de-DE', '1.234,56', 1234.56],
+    ['1\u202f234,56', 'fr-FR', '1\u202f234,56', 1234.56],
+    ['123456789.5', 'hi-IN', '12,34,56,789.5', 123456789.5],
+    ['١٬٢٣٤٫٥٦', 'ar-EG', '١٬٢٣٤٫٥٦', 1234.56],
+    ['-1234.50', 'en-US', '-1,234.50', -1234.5],
+    ['0,00000011', 'de-DE', '0,00000011', 0.00000011],
+  ])('preserves the value of %s in %s', (text, locale, formatted, value) => {
+    expect(formatAmountInput(text, locale)).toBe(formatted);
+    expect(parseAmountInput(text, locale)).toBe(value);
+    expect(parseAmountInput(formatted, locale)).toBe(value);
+  });
+
+  it('removes grouping for editing without dropping decimal places', () => {
+    expect(formatAmountInput('1,234.50', 'en-US', false)).toBe('1234.50');
+    expect(formatAmountInput('1.234,50', 'de-DE', false)).toBe('1234,50');
+  });
+
+  it('preserves integers beyond floating-point precision while formatting', () => {
+    expect(formatAmountInput('9007199254740993', 'en-US')).toBe('9,007,199,254,740,993');
+  });
+
+  it('works without the iOS-unsupported formatToParts API', () => {
+    const unsupported = jest.spyOn(Intl.NumberFormat.prototype, 'formatToParts').mockImplementation(() => {
+      throw new Error('Unsupported on iOS');
+    });
+    try {
+      expect(formatAmountInput('1234,50', 'de-DE')).toBe('1.234,50');
+      expect(parseAmountInput('1.234,50', 'de-DE')).toBe(1234.5);
+    } finally {
+      unsupported.mockRestore();
+    }
+  });
+});
+
+describe('formatAmountInputWhileTyping', () => {
+  it('regroups as digits are added to or removed from a grouped value', () => {
+    expect(formatAmountInputWhileTyping('100', '1000', 'en-US')).toBe('1,000');
+    expect(formatAmountInputWhileTyping('1,000', '1,0000', 'en-US')).toBe('10,000');
+    expect(formatAmountInputWhileTyping('10,000', '10,000.', 'en-US')).toBe('10,000.');
+    expect(formatAmountInputWhileTyping('10,000.', '10,000.5', 'en-US')).toBe('10,000.5');
+    expect(formatAmountInputWhileTyping('10,000', '10,00', 'en-US')).toBe('1,000');
+    expect(formatAmountInputWhileTyping('1.000', '1.0000', 'de-DE')).toBe('10.000');
+    expect(formatAmountInputWhileTyping('10.000', '10.000,', 'de-DE')).toBe('10.000,');
+    expect(formatAmountInputWhileTyping('10.000,', '10.000,5', 'de-DE')).toBe('10.000,5');
+  });
+
+  it('leaves an ambiguous separator verbatim until blur', () => {
+    expect(formatAmountInputWhileTyping('1', '1,5', 'en-US')).toBe('1,5');
+    expect(formatAmountInputWhileTyping('1,5', '1,50', 'en-US')).toBe('1,50');
+    expect(formatAmountInputWhileTyping('1', '1.5', 'de-DE')).toBe('1.5');
+  });
+
+  it('accepts pasted grouped values', () => {
+    expect(formatAmountInputWhileTyping('', '1,234,567', 'en-US')).toBe('1,234,567');
+    expect(formatAmountInputWhileTyping('', '1.234,56', 'de-DE')).toBe('1.234,56');
   });
 });
 
@@ -185,6 +260,11 @@ describe('parseAmountInput', () => {
   it('returns NaN for empty input', () => {
     expect(parseAmountInput('')).toBeNaN();
   });
+
+  it.each(['abc', '12ab', '1.2.3', '1,234,5', '-', '1e3', 'Infinity', '9'.repeat(400)])(
+    'rejects malformed or overflowing input: %s',
+    (text) => expect(parseAmountInput(text, 'en-US')).toBeNaN()
+  );
 });
 
 describe('getFlagEmoji', () => {
@@ -195,5 +275,24 @@ describe('getFlagEmoji', () => {
 
   it('uses the explicit override for non-country codes', () => {
     expect(getFlagEmoji('XOF', '🌍')).toBe('🌍');
+  });
+});
+
+describe('carryAmountInput', () => {
+  it('carries the converted amount, rounded like the list rows', () => {
+    expect(carryAmountInput('100', USD, EUR, 'en-US')).toBe('92.00');
+    expect(carryAmountInput('1,000', USD, JPY, 'en-US')).toBe('150,000.00');
+    expect(carryAmountInput('30000', USD, BTC, 'en-US')).toBe('0.5');
+  });
+
+  it('regroups for the input locale', () => {
+    expect(carryAmountInput('1.000', USD, JPY, 'de-DE')).toBe('150.000,00');
+  });
+
+  it('leaves the text alone when there is nothing to convert', () => {
+    expect(carryAmountInput('', USD, EUR, 'en-US')).toBe('');
+    expect(carryAmountInput('abc', USD, EUR, 'en-US')).toBe('abc');
+    expect(carryAmountInput('100', USD, undefined, 'en-US')).toBe('100');
+    expect(carryAmountInput('100', USD, { ...EUR, rate: 0 }, 'en-US')).toBe('100');
   });
 });

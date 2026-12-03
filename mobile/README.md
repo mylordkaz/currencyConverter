@@ -1,50 +1,43 @@
-# Welcome to your Expo app 👋
+# Tsuuka
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+An iOS currency converter built with Expo and React Native. It supports fiat and cryptocurrency conversions, a saved currency list, and drag-to-reorder rows.
 
-## Get started
+## Development
 
-1. Install dependencies
+Use Node.js 22.13+ or 24+, then install dependencies:
 
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-    npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```sh
+npm ci
+cp .env.example .env
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Set `EXPO_PUBLIC_API_URL` in `.env` to the deployed rates worker or a local worker. On a physical iPhone, use your computer's LAN IP instead of `localhost`.
 
-## Learn more
+```sh
+npm run ios
+```
 
-To learn more about developing your project with Expo, look at the following resources:
+The worker must provide `GET /api/fiat?base=USD` and `GET /api/crypto`. Fiat rates are units per USD; crypto rates are USD per coin. The worker source is in `../worker`.
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+Rates refresh when the app returns to the foreground. Use Refresh or pull down the currency list to update manually; failed requests expose Retry. Existing rates stay visible if a refresh fails, and requests time out after 15 seconds.
 
-## Join the community
+The amount field uses the device's number format, accepts decimal-comma input, and groups thousands as you type. A single ambiguous separator follows the device locale: `1,234` means 1234 in English and 1.234 in German. Malformed or overflowing amounts show a validation message instead of a zero conversion.
 
-Join our community of developers creating universal apps.
+## Checks
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+```sh
+npm run lint
+npx tsc --noEmit
+npm test -- --runInBand --watch=false --watchman=false
+npx expo export --platform ios
+```
+
+Tests cover conversion math, localized amounts, invalid results, request recovery, foreground refresh, saved preferences, and currency UI behavior.
+
+## Production
+
+```sh
+npx eas-cli build --platform ios --profile production
+```
+
+The production API URL is configured in `eas.json`. Rate data comes from a daily feed; the date shown in the header is its source date.

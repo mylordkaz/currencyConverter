@@ -1,39 +1,20 @@
-// -----------------------------------------------------------------------------
-// Shared currency logic.
-//
-// IMPORTANT: this module is duplicated VERBATIM between the web and mobile apps:
-//   - frontend/src/lib/currency.ts
-//   - mobile/lib/currency.ts   (this file)
-// Keep the two copies in sync. The logic is intentionally self-contained (no
-// framework/platform imports) so it can be copied across unchanged. The only
-// permitted difference is the Currency type source (web declares it inline;
-// mobile imports it from `@/constants/type`).
-//
-// The conversion formulas are verified correct for all four fiat/crypto
-// combinations — do not alter the multiply/divide math when syncing.
-// -----------------------------------------------------------------------------
-
 import { Currency } from '@/constants/type';
 
-/**
- * Convert `amount` of `from` into `to`.
- * Returns null for invalid amounts or non-positive rates (guards Infinity/NaN).
- */
 export function convertCurrency(
   amount: number,
   from: Currency,
   to: Currency
 ): number | null {
-  if (isNaN(amount) || !isFinite(amount)) {
+  if (!Number.isFinite(amount)) {
     return null;
   }
   if (!from || !to) {
     return null;
   }
-  if (from.rate <= 0 || to.rate <= 0) {
+  if (!Number.isFinite(from.rate) || !Number.isFinite(to.rate) || from.rate <= 0 || to.rate <= 0) {
     return null;
   }
-  if (from.code === to.code) {
+  if (from.id === to.id) {
     return amount;
   }
 
@@ -48,39 +29,18 @@ export function convertCurrency(
     const amountInUsd = amount * from.rate;
     convertedAmount = amountInUsd / to.rate;
   } else {
-    // both fiat
     const amountInUsd = amount / from.rate;
     convertedAmount = amountInUsd * to.rate;
   }
 
-  return convertedAmount;
+  return Number.isFinite(convertedAmount) ? convertedAmount : null;
 }
 
-/**
- * Rate for the "1 BASE = X CURRENCY" description line.
- * Consistent with convertCurrency(1, baseCurrency, currency).
- * Returns null for non-positive rates.
- */
 export function getDescriptionRate(
   currency: Currency,
   baseCurrency: Currency
 ): number | null {
-  if (currency.rate <= 0 || baseCurrency.rate <= 0) {
-    return null;
-  }
-  if (baseCurrency.type === 'fiat') {
-    if (currency.type === 'fiat') {
-      return currency.rate / baseCurrency.rate;
-    } else {
-      return 1 / (currency.rate * baseCurrency.rate);
-    }
-  } else {
-    if (currency.type === 'fiat') {
-      return baseCurrency.rate * currency.rate;
-    } else {
-      return baseCurrency.rate / currency.rate;
-    }
-  }
+  return convertCurrency(1, baseCurrency, currency);
 }
 
 /** Human-readable "1 BASE = X CURRENCY" line. */
@@ -88,21 +48,16 @@ export function getDescription(
   currency: Currency,
   baseCurrency: Currency
 ): string {
-  if (baseCurrency.code === currency.code) {
-    return `1 ${currency.code} = 1 ${baseCurrency.code}`;
-  }
   const descriptionRate = getDescriptionRate(currency, baseCurrency);
   if (descriptionRate === null) {
     return `Rate unavailable for ${currency.code}`;
   }
+  if (baseCurrency.id === currency.id) {
+    return `1 ${currency.code} = 1 ${baseCurrency.code}`;
+  }
   return `1 ${baseCurrency.code} = ${formatAmount(descriptionRate)} ${currency.code}`;
 }
 
-/**
- * Flag emoji for a currency code. Derives a regional-indicator flag from the
- * first two letters (works for ISO-country-prefixed codes, e.g. USD -> US).
- * For codes whose prefix is not an ISO country (e.g. XOF), pass `override`.
- */
 export function getFlagEmoji(code: string, override?: string): string {
   if (override) {
     return override;
@@ -115,41 +70,117 @@ export function getFlagEmoji(code: string, override?: string): string {
   return String.fromCodePoint(...codePoints);
 }
 
-/**
- * Format a numeric amount for display.
- * - |value| >= 1: fixed 2 decimals, grouped thousands (1234.567 -> "1,234.57")
- * - |value| < 1:  up to 4 significant digits, so tiny crypto rates keep
- *   precision (0.00000011 -> "0.00000011", never "0.0000")
- * - 0 / non-finite: "0.00"
- */
-/**
- * Live-format amount-input text with grouped thousands ("10000" -> "10,000").
- * Keeps typed decimals verbatim; strips all but digits and the first ".".
- */
-export function formatAmountInput(text: string): string {
-  const cleaned = text.replace(/[^0-9.]/g, '');
-  if (cleaned === '') {
-    return '';
-  }
-  const dotIndex = cleaned.indexOf('.');
-  const hasDot = dotIndex !== -1;
-  let intPart = hasDot ? cleaned.slice(0, dotIndex) : cleaned;
-  const decPart = hasDot ? cleaned.slice(dotIndex + 1).replace(/\./g, '') : '';
-  intPart = intPart.replace(/^0+(?=\d)/, '');
-  if (intPart === '') {
-    intPart = '0'; // ".5" -> "0.5"
-  }
-  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return hasDot ? `${grouped}.${decPart}` : grouped;
+function numberSymbols(locale?: string) {
+  const formatter = new Intl.NumberFormat(locale);
+  const digits = Array.from({ length: 10 }, (_, digit) => formatter.format(digit));
+  const toAscii = (text: string) => {
+    let value = text.replace(/[\u061c\u200e\u200f]/g, '');
+    digits.forEach((digit, index) => { value = value.replaceAll(digit, String(index)); });
+    return value;
+  };
+  const sample = toAscii(formatter.format(123456789));
+  const integers = sample.match(/\d+/g) ?? [];
+  return {
+    decimal: toAscii(formatter.format(1.1)).replace(/\d/g, ''),
+    group: sample.replace(/\d/g, '')[0] ?? ',',
+    primary: integers.at(-1)?.length ?? 3,
+    secondary: integers.at(-2)?.length ?? 3,
+    digits,
+  };
 }
 
-/** Parse a formatAmountInput string back to a number (NaN for empty). */
-export function parseAmountInput(text: string): number {
-  return parseFloat(text.replace(/,/g, ''));
+type NumberSymbols = ReturnType<typeof numberSymbols>;
+
+function isGroupedInteger(integer: string, group: string, symbols: NumberSymbols): boolean {
+  const groups = integer.split(group);
+  return groups.length > 1
+    && groups.every((part) => /^\d+$/.test(part))
+    && groups[0].length >= 1 && groups[0].length <= symbols.secondary
+    && groups.at(-1)!.length === symbols.primary
+    && groups.slice(1, -1).every((part) => part.length === symbols.secondary);
+}
+
+/** A lone separator that is neither the locale decimal nor valid grouping: its meaning is only settled on blur. */
+function isAmbiguousAmountInput(text: string, symbols: NumberSymbols): boolean {
+  const value = text.trim().replace(/^[-−]/, "");
+  const separators = [".", ","].filter((separator) => value.includes(separator));
+  return separators.length === 1 && separators[0] !== symbols.decimal && !isGroupedInteger(value, separators[0], symbols);
+}
+
+function normalizeAmountInput(text: string, locale?: string): string | null {
+  const symbols = numberSymbols(locale);
+  const isGrouped = (integer: string, group: string) => isGroupedInteger(integer, group, symbols);
+  let value = text.trim().replace(/[\u061c\u200e\u200f]/g, '').replace(/−/g, '-');
+  symbols.digits.forEach((digit, index) => {
+    value = value.replaceAll(digit, String(index));
+  });
+  if (/\s/.test(symbols.group)) value = value.replace(/[ \u00a0\u202f]/g, symbols.group);
+  const negative = value.startsWith('-');
+  if (negative) value = value.slice(1);
+
+  let decimal = symbols.decimal;
+  let group = symbols.group;
+  if (value.includes('.') && value.includes(',')) {
+    decimal = value.lastIndexOf('.') > value.lastIndexOf(',') ? '.' : ',';
+    group = decimal === '.' ? ',' : '.';
+  } else {
+    const punctuation = ['.', ','].find((separator) => value.includes(separator));
+    if (punctuation && punctuation !== decimal && !isGrouped(value, group)) {
+      decimal = punctuation;
+    }
+  }
+
+  const parts = value.split(decimal);
+  if (parts.length > 2) return null;
+  let integer = parts[0];
+  const fraction = parts[1];
+  if (group !== decimal && integer.includes(group)) {
+    if (!isGrouped(integer, group)) return null;
+    integer = integer.replaceAll(group, '');
+  }
+  if (!/^\d*$/.test(integer) || (fraction !== undefined && !/^\d*$/.test(fraction))) return null;
+  if (!integer && !fraction && fraction === undefined) return null;
+  integer = integer.replace(/^0+(?=\d)/, '') || '0';
+  return `${negative ? '-' : ''}${integer}${fraction === undefined ? '' : `.${fraction}`}`;
+}
+
+export function formatAmountInput(text: string, locale?: string, useGrouping = true): string {
+  if (!text.trim()) return '';
+  const normalized = normalizeAmountInput(text, locale);
+  if (normalized === null) return text;
+  const negative = normalized.startsWith('-');
+  const [integer, fraction] = normalized.replace(/^-/, '').split('.');
+  const symbols = numberSymbols(locale);
+  const groups = [integer.slice(-symbols.primary)];
+  let remaining = integer.slice(0, -symbols.primary);
+  while (remaining) {
+    groups.unshift(remaining.slice(-symbols.secondary));
+    remaining = remaining.slice(0, -symbols.secondary);
+  }
+  const grouped = useGrouping ? groups.join(symbols.group) : integer;
+  const formatted = `${negative ? '-' : ''}${grouped}${fraction === undefined ? '' : `${symbols.decimal}${fraction}`}`;
+  return formatted.replace(/\d/g, (digit) => symbols.digits[Number(digit)]);
+}
+
+/** Live edit of the grouped input: our own grouping is dropped before regrouping; an ambiguous separator stays verbatim until blur. */
+export function formatAmountInputWhileTyping(previous: string, text: string, locale?: string): string {
+  const symbols = numberSymbols(locale);
+  const ownGrouping = previous.includes(symbols.group) && formatAmountInput(previous, locale) === previous;
+  const value = ownGrouping ? text.replaceAll(symbols.group, "") : text;
+  return isAmbiguousAmountInput(value, symbols) ? value : formatAmountInput(value, locale);
+}
+
+export function parseAmountInput(text: string, locale?: string): number {
+  const normalized = normalizeAmountInput(text, locale);
+  const value = normalized === null ? NaN : Number(normalized);
+  return Number.isFinite(value) ? value : NaN;
 }
 
 export function formatAmount(value: number): string {
-  if (isNaN(value) || !isFinite(value) || value === 0) {
+  if (!Number.isFinite(value)) {
+    return '—';
+  }
+  if (value === 0) {
     return '0.00';
   }
   if (Math.abs(value) >= 1) {
@@ -163,4 +194,13 @@ export function formatAmount(value: number): string {
     maximumSignificantDigits: 4,
     useGrouping: false,
   }).format(value);
+}
+
+/** Input text to keep when the base switches from `from` to `to`: the converted amount, or the text unchanged if it cannot convert. */
+export function carryAmountInput(amountText: string, from: Currency | undefined, to: Currency | undefined, locale?: string): string {
+  if (!amountText.trim() || !from || !to) return amountText;
+  const converted = convertCurrency(parseAmountInput(amountText, locale), from, to);
+  if (converted === null) return amountText;
+  // formatAmount rounds like the list rows; its en-US grouping is re-applied for the input locale.
+  return formatAmountInput(formatAmount(converted).replaceAll(',', ''), locale);
 }

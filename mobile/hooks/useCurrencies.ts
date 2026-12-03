@@ -1,123 +1,166 @@
 import axios from 'axios';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { Currency } from '@/constants/type';
 import { getFlagEmoji } from '@/lib/currency';
 import { currencyCodes, currencyInfo } from '@/service/currencyInfo';
 
-/** Join a base URL and path with exactly one slash, tolerant of trailing/leading slashes. */
-const joinUrl = (base: string, path: string): string =>
-  `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
+const REQUEST_TIMEOUT = 15_000;
 
-/** Shape of `GET /api/fiat` from the rates worker (codes UPPERCASE). */
-interface FiatResponse {
-  base: string;
+interface SourceState {
+  currencies: Currency[];
+  isLoading: boolean;
+  error: string | null;
   updatedAt: string | null;
-  rates: Record<string, number>;
 }
 
-/** Shape of each item in `GET /api/crypto` from the rates worker. */
-interface CryptoApiItem {
-  id: string;
-  symbol: string;
-  name: string;
-  price: number;
-  iconUrl: string;
+const initialState: SourceState = {
+  currencies: [],
+  isLoading: true,
+  error: null,
+  updatedAt: null,
+};
+
+const joinUrl = (base: string, path: string) =>
+  `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const isPositiveRate = (rate: unknown): rate is number =>
+  typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
+
+async function fetchFiat(base: string, signal: AbortSignal) {
+  const { data } = await axios.get<unknown>(joinUrl(base, 'api/fiat?base=USD'), {
+    timeout: REQUEST_TIMEOUT,
+    signal,
+  });
+  if (!isRecord(data) || data.base !== 'USD' || !isRecord(data.rates)) {
+    throw new Error('Invalid fiat response');
+  }
+  const rates = data.rates;
+  const currencies: Currency[] = currencyCodes.flatMap((code) => {
+    const rate = rates[code];
+    return isPositiveRate(rate) ? [{
+      id: `fiat-${code}`,
+      code,
+      name: currencyInfo[code].name,
+      flag: getFlagEmoji(code, currencyInfo[code].flag),
+      rate,
+      symbol: currencyInfo[code].symbol,
+      type: 'fiat' as const,
+    }] : [];
+  });
+  if (!currencies.length) throw new Error('No fiat rates available');
+  return {
+    currencies,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null,
+  };
+}
+
+async function fetchCrypto(base: string, signal: AbortSignal) {
+  const { data } = await axios.get<unknown>(joinUrl(base, 'api/crypto'), {
+    timeout: REQUEST_TIMEOUT,
+    signal,
+  });
+  if (!Array.isArray(data)) throw new Error('Invalid crypto response');
+  const seen = new Set<string>();
+  const currencies: Currency[] = data.flatMap((item: unknown) => {
+    if (!isRecord(item)
+      || typeof item.id !== 'string' || !item.id
+      || typeof item.symbol !== 'string' || !/^[A-Z0-9]{2,20}$/.test(item.symbol)
+      || typeof item.name !== 'string'
+      || typeof item.iconUrl !== 'string'
+      || !isPositiveRate(item.price)
+      || seen.has(item.symbol)) return [];
+    seen.add(item.symbol);
+    return [{
+      id: `crypto-${item.id}`,
+      code: item.symbol,
+      name: item.name,
+      flag: item.iconUrl,
+      rate: item.price,
+      symbol: item.symbol,
+      type: 'crypto' as const,
+    }];
+  });
+  if (!currencies.length) throw new Error('No crypto rates available');
+  return { currencies, updatedAt: null };
 }
 
 const useCurrencies = () => {
-  const [cryptoCurrencies, setCryptoCurrencies] = useState<Currency[]>([]);
-  const [fiatCurrencies, setFiatCurrencies] = useState<Currency[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [fiatError, setFiatError] = useState<string | null>(null);
-  const [cryptoError, setCryptoError] = useState<string | null>(null);
-  // Source-data date ("YYYY-MM-DD") from the fiat feed; crypto shares the same source.
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [fiat, setFiat] = useState(initialState);
+  const [crypto, setCrypto] = useState(initialState);
+  const request = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  const refresh = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     const apiUrl = process.env.EXPO_PUBLIC_API_URL;
+    if (!apiUrl) {
+      const error = 'Rates are unavailable. Please try again later.';
+      setFiat((state) => ({ ...state, isLoading: false, error }));
+      setCrypto((state) => ({ ...state, isLoading: false, error }));
+      return;
+    }
 
-    const fetchCrypto = async (base: string) => {
-      const response = await axios.get<CryptoApiItem[]>(
-        joinUrl(base, 'api/crypto')
-      );
-      // The worker already guarantees unique symbols; keep this client-side
-      // dedupe guard so a ticker maps to exactly one row and code-based user
-      // selections stay unambiguous.
-      const seen = new Set<string>();
-      const cryptos: Currency[] = response.data
-        .map(
-          (crypto): Currency => ({
-            id: `crypto-${crypto.id}`,
-            code: crypto.symbol,
-            name: crypto.name,
-            flag: crypto.iconUrl,
-            rate: crypto.price,
-            symbol: crypto.symbol,
-            type: 'crypto',
-          })
-        )
-        .filter((c) => {
-          if (seen.has(c.code)) return false;
-          seen.add(c.code);
-          return true;
-        });
-      setCryptoCurrencies(cryptos);
-    };
-
-    const fetchFiat = async (base: string) => {
-      const response = await axios.get<FiatResponse>(
-        joinUrl(base, 'api/fiat?base=USD')
-      );
-      const rates = response.data.rates;
-      const fiats: Currency[] = currencyCodes
-        .filter((code) => code in rates)
-        .map((code) => ({
-          id: `fiat-${code}`,
-          code,
-          name: currencyInfo[code].name,
-          flag: getFlagEmoji(code, currencyInfo[code].flag),
-          rate: rates[code],
-          symbol: currencyInfo[code].symbol,
-          type: 'fiat' as const,
-        }));
-      setFiatCurrencies(fiats);
-      setUpdatedAt(response.data.updatedAt ?? null);
-    };
-
-    const fetchData = async () => {
-      if (!apiUrl) {
-        const message =
-          'EXPO_PUBLIC_API_URL is not set. Configure it in your .env file.';
-        console.error(message);
-        setFiatError(message);
-        setCryptoError(message);
-        setIsLoading(false);
-        return;
+    const load = async (
+      fetchSource: typeof fetchFiat,
+      setSource: React.Dispatch<React.SetStateAction<SourceState>>,
+      name: string
+    ) => {
+      setSource((state) => ({ ...state, isLoading: true, error: null }));
+      try {
+        const result = await fetchSource(apiUrl, controller.signal);
+        if (!controller.signal.aborted) {
+          setSource({ ...result, isLoading: false, error: null });
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setSource((state) => ({
+            ...state,
+            isLoading: false,
+            error: `Could not update ${name} rates.`,
+          }));
+        }
       }
-
-      setIsLoading(true);
-      setFiatError(null);
-      setCryptoError(null);
-
-      // Independent sources: one failing must not blank the other.
-      await Promise.all([
-        fetchCrypto(apiUrl).catch((error) => {
-          console.error('Error fetching crypto currencies', error);
-          setCryptoError('Failed to fetch crypto currencies');
-        }),
-        fetchFiat(apiUrl).catch((error) => {
-          console.error('Error fetching fiat currencies', error);
-          setFiatError('Failed to fetch fiat currencies');
-        }),
-      ]);
-
-      setIsLoading(false);
     };
 
-    fetchData();
+    await Promise.all([
+      load(fetchFiat, setFiat, 'fiat'),
+      load(fetchCrypto, setCrypto, 'crypto'),
+    ]);
   }, []);
 
-  return { cryptoCurrencies, fiatCurrencies, isLoading, fiatError, cryptoError, updatedAt };
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void refresh();
+    });
+    let previousState = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && previousState !== 'active') void refresh();
+      previousState = state;
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+      request.current?.abort();
+    };
+  }, [refresh]);
+
+  return {
+    cryptoCurrencies: crypto.currencies,
+    fiatCurrencies: fiat.currencies,
+    isLoading: fiat.isLoading || crypto.isLoading,
+    fiatIsLoading: fiat.isLoading,
+    cryptoIsLoading: crypto.isLoading,
+    fiatError: fiat.error,
+    cryptoError: crypto.error,
+    updatedAt: fiat.updatedAt,
+    refresh,
+  };
 };
 
 export default useCurrencies;

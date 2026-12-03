@@ -41,30 +41,34 @@ const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
   const translateY = useSharedValue(0);
 
   useEffect(() => {
-    if (!isVisible) setSearchQuery('');
-    else translateY.value = 0;
-  }, [isVisible]);
+    if (isVisible) translateY.set(0);
+  }, [isVisible, translateY]);
+
+  const closeModal = () => {
+    setSearchQuery('');
+    onClose();
+  };
 
   const panGesture = Gesture.Pan()
     .onUpdate((e) => {
-      if (e.translationY > 0) translateY.value = e.translationY;
+      translateY.set(Math.max(0, e.translationY));
     })
     .onEnd((e) => {
       if (e.translationY > MODAL_HEIGHT * 0.25 || e.velocityY > 800) {
-        translateY.value = withTiming(MODAL_HEIGHT, { duration: 200 }, () => {
-          runOnJS(onClose)();
-        });
+        translateY.set(withTiming(MODAL_HEIGHT, { duration: 200 }, (finished) => {
+          if (finished) runOnJS(closeModal)();
+        }));
       } else {
-        translateY.value = withSpring(0, { damping: 20, stiffness: 200 });
+        translateY.set(withSpring(0, { damping: 20, stiffness: 200 }));
       }
     });
 
   const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateY.value }],
+    transform: [{ translateY: translateY.get() }],
   }));
 
   const filteredCurrencies = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return availableCurrencies.filter(
       (c) => c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q)
     );
@@ -78,7 +82,7 @@ const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
       style={[tw`flex-row items-center px-1`, { paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: C.line }]}
       onPress={() => {
         onAddCurrency(item);
-        onClose();
+        closeModal();
       }}
     >
       <CurrencyIcon currency={item} size={40} />
@@ -95,7 +99,7 @@ const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
   return (
     <Modal visible={isVisible} animationType="slide" transparent>
       <View style={[tw`flex-1 justify-end`, { backgroundColor: 'rgba(9,12,17,0.5)' }]}>
-        <TouchableOpacity style={tw`flex-1`} activeOpacity={1} onPress={onClose} />
+        <TouchableOpacity style={tw`flex-1`} activeOpacity={1} onPress={closeModal} />
         <Animated.View
           style={[
             tw`px-5 pb-5`,

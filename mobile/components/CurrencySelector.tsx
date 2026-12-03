@@ -12,6 +12,7 @@ import tw from 'twrnc';
 import { Currency } from '@/constants/type';
 import { C, MONO } from '@/constants/theme';
 import CurrencyIcon from './CurrencyIcon';
+import { formatAmountInput, formatAmountInputWhileTyping, parseAmountInput } from '@/lib/currency';
 
 interface CurrencySelectorProps {
   currencies: Currency[];
@@ -35,6 +36,7 @@ const CurrencySelector: React.FC<CurrencySelectorProps> = ({
 }) => {
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const amountIsInvalid = amount.trim() !== '' && !Number.isFinite(parseAmountInput(amount));
 
   const selectedCurrencyData = currencies.find(
     (c) => c.code === selectedCurrency
@@ -134,7 +136,9 @@ const CurrencySelector: React.FC<CurrencySelectorProps> = ({
         <TextInput
           style={{ flex: 1, fontFamily: MONO, fontSize: 40, fontWeight: '600', color: C.text, padding: 0 }}
           value={amount}
-          onChangeText={onAmountChange}
+          onChangeText={(text) => onAmountChange(formatAmountInputWhileTyping(amount, text))}
+          onBlur={() => onAmountChange(formatAmountInput(amount))}
+          accessibilityLabel="Amount to convert"
           keyboardType="decimal-pad"
           placeholder="0.00"
           placeholderTextColor={C.faint}
@@ -142,6 +146,12 @@ const CurrencySelector: React.FC<CurrencySelectorProps> = ({
       </View>
 
       {/* foot */}
+      {amountIsInvalid && (
+        <Text accessibilityRole="alert" style={{ color: C.red, fontSize: 12, marginTop: 8 }}>
+          Enter a valid amount.
+        </Text>
+      )}
+
       <View
         style={[
           tw`flex-row items-center justify-between mt-4 pt-3`,

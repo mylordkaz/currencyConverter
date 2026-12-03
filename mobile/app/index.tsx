@@ -1,70 +1,29 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Keyboard, Text, TouchableOpacity, TouchableWithoutFeedback, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Text, TouchableOpacity, TouchableWithoutFeedback, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import CurrencySelector from '@/components/CurrencySelector';
 import CurrencyList from '@/components/CurrencyList';
 import AddCurrencyModal from '@/components/AddCurrencyModal';
 import useCurrencies from '@/hooks/useCurrencies';
+import useCurrencyPreferences from '@/hooks/useCurrencyPreferences';
 import { Currency } from '@/constants/type';
-import { formatAmountInput, parseAmountInput } from '@/lib/currency';
+import { carryAmountInput, parseAmountInput } from '@/lib/currency';
 import { C, MONO } from '@/constants/theme';
-
-const STORAGE_KEY_CURRENCIES = 'selectedCurrencies';
-const STORAGE_KEY_BASE = 'baseCurrency';
 
 export default function Index() {
   const [amount, setAmount] = useState('');
-  const [selectedCurrency, setSelectedCurrency] = useState('USD');
   const [isModalVisible, setIsModalVisible] = useState(false);
-  const [selectedCurrencies, setSelectedCurrencies] = useState<string[]>(['USD']);
-  // Gate persistence until the initial read finishes so we never overwrite
-  // stored values with the defaults on mount.
-  const [isLoaded, setIsLoaded] = useState(false);
+  const { selectedCurrency, setSelectedCurrency, selectedCurrencies, setSelectedCurrencies, isLoaded } =
+    useCurrencyPreferences();
 
-  const { cryptoCurrencies, fiatCurrencies, isLoading, fiatError, cryptoError, updatedAt } =
+  const { cryptoCurrencies, fiatCurrencies, isLoading, fiatError, cryptoError, updatedAt, refresh } =
     useCurrencies();
 
-  // Stable identity so the reorderable list's data doesn't churn on every
-  // unrelated re-render (e.g. typing an amount).
   const allCurrencies = useMemo(
     () => [...fiatCurrencies, ...cryptoCurrencies],
     [fiatCurrencies, cryptoCurrencies]
   );
-
-  useEffect(() => {
-    const loadPersistedState = async () => {
-      try {
-        const [savedCurrencies, savedBase] = await Promise.all([
-          AsyncStorage.getItem(STORAGE_KEY_CURRENCIES),
-          AsyncStorage.getItem(STORAGE_KEY_BASE),
-        ]);
-        if (savedCurrencies) setSelectedCurrencies(JSON.parse(savedCurrencies));
-        if (savedBase) setSelectedCurrency(savedBase);
-      } catch (error) {
-        console.error('Error loading persisted state', error);
-      } finally {
-        setIsLoaded(true);
-      }
-    };
-    loadPersistedState();
-  }, []);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    AsyncStorage.setItem(
-      STORAGE_KEY_CURRENCIES,
-      JSON.stringify(selectedCurrencies)
-    ).catch((error) => console.error('Error saving currencies', error));
-  }, [isLoaded, selectedCurrencies]);
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    AsyncStorage.setItem(STORAGE_KEY_BASE, selectedCurrency).catch((error) =>
-      console.error('Error saving base currency', error)
-    );
-  }, [isLoaded, selectedCurrency]);
 
   // On base change, an old base that has a row in the list moves to the top.
   const handleCurrencyChange = (currency: string) => {
@@ -76,16 +35,28 @@ export default function Index() {
     );
     setSelectedCurrency(currency);
   };
-  const handleAmountChange = (value: string) => setAmount(formatAmountInput(value));
+  // A list tap also carries the typed amount over as that row's converted value.
+  const handleSelectFromList = (currency: string) => {
+    if (currency === selectedCurrency) return;
+    const byCode = (code: string) => allCurrencies.find((c) => c.code === code);
+    setAmount(carryAmountInput(amount, byCode(selectedCurrency), byCode(currency)));
+    handleCurrencyChange(currency);
+  };
   const handleAddCurrency = (currency: Currency) => {
-    if (!selectedCurrencies.includes(currency.code)) {
-      setSelectedCurrencies((prev) => [...prev, currency.code]);
-    }
+    setSelectedCurrencies((prev) => prev.includes(currency.code) ? prev : [...prev, currency.code]);
   };
   const handleRemoveCurrency = (currencyCode: string) => {
     setSelectedCurrencies((prev) => prev.filter((code) => code !== currencyCode));
   };
   const handleReorderCurrencies = (newOrder: string[]) => setSelectedCurrencies(newOrder);
+
+  if (!isLoaded) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: C.bg, justifyContent: 'center' }}>
+        <ActivityIndicator size="large" color={C.blue} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
@@ -122,7 +93,7 @@ export default function Index() {
           selectedCurrency={selectedCurrency}
           onCurrencyChange={handleCurrencyChange}
           amount={amount}
-          onAmountChange={handleAmountChange}
+          onAmountChange={setAmount}
           pinnedCodes={selectedCurrencies}
         />
 
@@ -132,13 +103,14 @@ export default function Index() {
             currencies={allCurrencies}
             selectedCurrencyCodes={selectedCurrencies}
             baseCurrency={selectedCurrency}
-            baseAmount={parseAmountInput(amount) || 0}
+            baseAmount={amount.trim() === '' ? 0 : parseAmountInput(amount)}
             isLoading={isLoading}
             fiatError={fiatError}
             cryptoError={cryptoError}
+            onRefresh={refresh}
             onRemoveCurrency={handleRemoveCurrency}
             onReorderCurrencies={handleReorderCurrencies}
-            onSelectCurrency={handleCurrencyChange}
+            onSelectCurrency={handleSelectFromList}
           />
         </View>
       </View>

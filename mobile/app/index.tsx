@@ -1,24 +1,65 @@
-import { ActivityIndicator, Keyboard, Text, TouchableOpacity, TouchableWithoutFeedback, View } from 'react-native';
+import { ActivityIndicator, Keyboard, ScrollView, Text, TouchableOpacity, TouchableWithoutFeedback, View, useWindowDimensions, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMemo, useState } from 'react';
 import CurrencySelector from '@/components/CurrencySelector';
 import CurrencyList from '@/components/CurrencyList';
 import AddCurrencyModal from '@/components/AddCurrencyModal';
+import AmountKeypad from '@/components/AmountKeypad';
 import useCurrencies from '@/hooks/useCurrencies';
 import useCurrencyPreferences from '@/hooks/useCurrencyPreferences';
 import { Currency } from '@/constants/type';
-import { carryAmountInput, parseAmountInput } from '@/lib/currency';
+import { carryAmountInput, parseAmountInput, type AmountEdit, type AmountSelection } from '@/lib/currency';
+import { paneLayout } from '@/lib/layout';
 import { C, MONO } from '@/constants/theme';
+
+// Floating + button, bottom right of the screen in every layout.
+const AddButton = ({ onPress, style }: { onPress: () => void; style: ViewStyle }) => (
+  <TouchableOpacity
+    accessibilityRole="button"
+    accessibilityLabel="Add currency"
+    style={[
+      {
+        position: 'absolute',
+        width: 56,
+        height: 56,
+        borderRadius: 19,
+        backgroundColor: C.blue,
+        borderWidth: 1,
+        borderColor: C.blueBright,
+        alignItems: 'center',
+        justifyContent: 'center',
+        shadowColor: C.blue,
+        shadowOpacity: 0.55,
+        shadowRadius: 14,
+        shadowOffset: { width: 0, height: 8 },
+        elevation: 8,
+      },
+      style,
+    ]}
+    onPress={onPress}
+  >
+    <Text style={{ color: '#fff', fontSize: 28, fontWeight: '300', lineHeight: 32 }}>+</Text>
+  </TouchableOpacity>
+);
 
 export default function Index() {
   const [amount, setAmount] = useState('');
   const [isModalVisible, setIsModalVisible] = useState(false);
+  // Unfolded, the amount card is pushed down past the list header so both boxes share a top edge.
+  const [listHeadHeight, setListHeadHeight] = useState(0);
+  // Caret in the amount field for the keypad; null until the user places it, meaning the end.
+  const [selection, setSelection] = useState<AmountSelection | null>(null);
   const { selectedCurrency, setSelectedCurrency, selectedCurrencies, setSelectedCurrencies, isLoaded } =
     useCurrencyPreferences();
 
   const { cryptoCurrencies, fiatCurrencies, isLoading, fiatError, cryptoError, updatedAt, refresh } =
     useCurrencies();
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const { isWide, gutter, leftWidth, gap } = paneLayout(windowWidth, insets);
+  // Unfolded, the add sheet opens over the right page only, from the hinge to the content edge.
+  const sheetPane = isWide ? { left: windowWidth / 2 + gap / 2, right: insets.right + gutter } : undefined;
 
   const allCurrencies = useMemo(
     () => [...fiatCurrencies, ...cryptoCurrencies],
@@ -40,7 +81,12 @@ export default function Index() {
     if (currency === selectedCurrency) return;
     const byCode = (code: string) => allCurrencies.find((c) => c.code === code);
     setAmount(carryAmountInput(amount, byCode(selectedCurrency), byCode(currency)));
+    setSelection(null);
     handleCurrencyChange(currency);
+  };
+  const handleKeypadEdit = ({ text, caret }: AmountEdit) => {
+    setAmount(text);
+    setSelection({ start: caret, end: caret });
   };
   const handleAddCurrency = (currency: Currency) => {
     setSelectedCurrencies((prev) => prev.includes(currency.code) ? prev : [...prev, currency.code]);
@@ -58,10 +104,24 @@ export default function Index() {
     );
   }
 
+  const amountCard = (
+    <CurrencySelector
+      currencies={allCurrencies}
+      selectedCurrency={selectedCurrency}
+      onCurrencyChange={handleCurrencyChange}
+      amount={amount}
+      onAmountChange={setAmount}
+      pinnedCodes={selectedCurrencies}
+      softKeyboard={!isWide}
+      selection={isWide ? selection ?? undefined : undefined}
+      onSelectionChange={isWide ? setSelection : undefined}
+    />
+  );
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
       <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-      <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: 4 }}>
+      <View style={{ flex: 1, paddingHorizontal: gutter, paddingTop: 4 }}>
         {/* header */}
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2, paddingTop: 8, paddingBottom: 8 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -87,65 +147,53 @@ export default function Index() {
           {selectedCurrency} BASE · {selectedCurrencies.length} PAIRS · CC0 FEED
         </Text>
 
-        {/* hero */}
-        <CurrencySelector
-          currencies={allCurrencies}
-          selectedCurrency={selectedCurrency}
-          onCurrencyChange={handleCurrencyChange}
-          amount={amount}
-          onAmountChange={setAmount}
-          pinnedCodes={selectedCurrencies}
-        />
+        {/* Stacked on phones. Unfolded, the hinge splits it like a book: list on the left page, amount on the right. */}
+        <View style={{ flex: 1, flexDirection: isWide ? 'row-reverse' : 'column' }}>
+          {isWide ? (
+            // The right page scrolls when a short window cannot fit the card and keypad.
+            <ScrollView
+              style={{ flex: 1, marginLeft: gap }}
+              contentContainerStyle={{ flexGrow: 1, paddingTop: listHeadHeight }}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {amountCard}
+              {/* Keypad at the foot of the page, never closer than 28pt to the card, raised to clear the + button. */}
+              <View style={{ flex: 1, minHeight: 28 }} />
+              <AmountKeypad amount={amount} selection={selection} onEdit={handleKeypadEdit} style={{ marginBottom: 64 }} />
+            </ScrollView>
+          ) : (
+            <View>{amountCard}</View>
+          )}
 
-        {/* ledger */}
-        <View style={{ flex: 1, marginTop: 20 }}>
-          <CurrencyList
-            currencies={allCurrencies}
-            selectedCurrencyCodes={selectedCurrencies}
-            baseCurrency={selectedCurrency}
-            baseAmount={amount.trim() === '' ? 0 : parseAmountInput(amount)}
-            isLoading={isLoading}
-            fiatError={fiatError}
-            cryptoError={cryptoError}
-            onRefresh={refresh}
-            onRemoveCurrency={handleRemoveCurrency}
-            onReorderCurrencies={handleReorderCurrencies}
-            onSelectCurrency={handleSelectFromList}
-          />
+          <View style={isWide ? { width: leftWidth } : { flex: 1, marginTop: 20 }}>
+            <CurrencyList
+              currencies={allCurrencies}
+              selectedCurrencyCodes={selectedCurrencies}
+              baseCurrency={selectedCurrency}
+              baseAmount={amount.trim() === '' ? 0 : parseAmountInput(amount)}
+              isLoading={isLoading}
+              fiatError={fiatError}
+              cryptoError={cryptoError}
+              onRefresh={refresh}
+              onRemoveCurrency={handleRemoveCurrency}
+              onReorderCurrencies={handleReorderCurrencies}
+              onSelectCurrency={handleSelectFromList}
+              onSectionHeadLayout={setListHeadHeight}
+            />
+          </View>
         </View>
       </View>
       </TouchableWithoutFeedback>
 
-      {/* FAB */}
-      <TouchableOpacity
-        style={{
-          position: 'absolute',
-          bottom: 32,
-          right: 24,
-          width: 56,
-          height: 56,
-          borderRadius: 19,
-          backgroundColor: C.blue,
-          borderWidth: 1,
-          borderColor: C.blueBright,
-          alignItems: 'center',
-          justifyContent: 'center',
-          shadowColor: C.blue,
-          shadowOpacity: 0.55,
-          shadowRadius: 14,
-          shadowOffset: { width: 0, height: 8 },
-          elevation: 8,
-        }}
-        onPress={() => setIsModalVisible(true)}
-      >
-        <Text style={{ color: '#fff', fontSize: 28, fontWeight: '300', lineHeight: 32 }}>+</Text>
-      </TouchableOpacity>
+      <AddButton onPress={() => setIsModalVisible(true)} style={{ bottom: 32, right: 24 }} />
 
       <AddCurrencyModal
         isVisible={isModalVisible}
         onClose={() => setIsModalVisible(false)}
         onAddCurrency={handleAddCurrency}
         availableCurrencies={allCurrencies}
+        pane={sheetPane}
       />
     </SafeAreaView>
   );

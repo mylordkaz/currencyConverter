@@ -6,13 +6,13 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import tw from 'twrnc';
 import { Currency } from '@/constants/type';
 import { C, MONO } from '@/constants/theme';
 import CurrencyIcon from './CurrencyIcon';
-import { formatAmountInput, formatAmountInputWhileTyping, parseAmountInput } from '@/lib/currency';
+import { formatAmountInput, formatAmountInputWhileTyping, parseAmountInput, type AmountSelection } from '@/lib/currency';
 
 interface CurrencySelectorProps {
   currencies: Currency[];
@@ -22,9 +22,12 @@ interface CurrencySelectorProps {
   onAmountChange: (amount: string) => void;
   /** Codes in the user's list — surfaced first in the picker for quick swaps. */
   pinnedCodes: string[];
+  // False when an in-app keypad drives the field, so focusing it does not raise the system keyboard.
+  softKeyboard?: boolean;
+  // Controlled caret, so an in-app keypad can edit where the user tapped.
+  selection?: AmountSelection;
+  onSelectionChange?: (selection: AmountSelection) => void;
 }
-
-const { width, height } = Dimensions.get('window');
 
 const CurrencySelector: React.FC<CurrencySelectorProps> = ({
   currencies,
@@ -33,9 +36,14 @@ const CurrencySelector: React.FC<CurrencySelectorProps> = ({
   amount,
   onAmountChange,
   pinnedCodes,
+  softKeyboard = true,
+  selection,
+  onSelectionChange,
 }) => {
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  // Live, so the picker resizes when the Duo folds or unfolds.
+  const { width, height } = useWindowDimensions();
   const amountIsInvalid = amount.trim() !== '' && !Number.isFinite(parseAmountInput(amount));
 
   const selectedCurrencyData = currencies.find(
@@ -140,6 +148,9 @@ const CurrencySelector: React.FC<CurrencySelectorProps> = ({
           onBlur={() => onAmountChange(formatAmountInput(amount))}
           accessibilityLabel="Amount to convert"
           keyboardType="decimal-pad"
+          showSoftInputOnFocus={softKeyboard}
+          selection={selection}
+          onSelectionChange={onSelectionChange && ((event) => onSelectionChange(event.nativeEvent.selection))}
           placeholder="0.00"
           placeholderTextColor={C.faint}
         />
@@ -174,7 +185,7 @@ const CurrencySelector: React.FC<CurrencySelectorProps> = ({
           <View
             style={[
               tw`rounded-2xl`,
-              { width: width * 0.92, maxHeight: height * 0.72, backgroundColor: C.panel2, borderWidth: 1, borderColor: C.line, overflow: 'hidden' },
+              { width: Math.min(width * 0.92, 520), maxHeight: height * 0.72, backgroundColor: C.panel2, borderWidth: 1, borderColor: C.line, overflow: 'hidden' },
             ]}
           >
             <View style={[tw`p-4`, { borderBottomWidth: 1, borderBottomColor: C.line }]}>

@@ -29,6 +29,8 @@ interface CurrencyListProps {
   onRemoveCurrency: (currencyCode: string) => void;
   onReorderCurrencies: (newOrder: string[]) => void;
   onSelectCurrency: (currencyCode: string) => void;
+  // Height of the section head, so a sibling pane can line its box up with the list box.
+  onSectionHeadLayout?: (height: number) => void;
 }
 
 /** A selected code paired with its live currency data (null => unresolved). */
@@ -190,12 +192,16 @@ const CurrencyRowItem = ({
   );
 };
 
-const SectionHead = ({ count, isLoading, onRefresh }: {
+const SectionHead = ({ count, isLoading, onRefresh, onLayout }: {
   count: number;
   isLoading: boolean;
   onRefresh: () => Promise<void>;
+  onLayout?: (height: number) => void;
 }) => (
-  <View style={tw`flex-row items-baseline justify-between px-1 pb-3`}>
+  <View
+    style={tw`flex-row items-baseline justify-between px-1 pb-3`}
+    onLayout={onLayout && ((event) => onLayout(event.nativeEvent.layout.height))}
+  >
     <Text style={{ fontFamily: MONO, fontSize: 10.5, letterSpacing: 2, color: C.dim, fontWeight: '700' }}>MY CURRENCIES</Text>
     <View style={tw`flex-row items-center`}>
       <Text style={{ fontFamily: MONO, fontSize: 10.5, color: C.faint, marginRight: 12 }}>{count}</Text>
@@ -226,6 +232,7 @@ const CurrencyList: React.FC<CurrencyListProps> = ({
   onRemoveCurrency,
   onReorderCurrencies,
   onSelectCurrency,
+  onSectionHeadLayout,
 }) => {
   // The single currently-open swipeable row, shared across all rows.
   const openRowRef = useRef<SwipeableMethods | null>(null);
@@ -261,7 +268,7 @@ const CurrencyList: React.FC<CurrencyListProps> = ({
   if (fiatError && cryptoError && currencies.length === 0) {
     return (
       <View style={tw`flex-1`}>
-        <SectionHead count={0} isLoading={isLoading} onRefresh={onRefresh} />
+        <SectionHead count={0} isLoading={isLoading} onRefresh={onRefresh} onLayout={onSectionHeadLayout} />
         <View style={[tw`rounded-2xl p-5`, { backgroundColor: C.panel, borderWidth: 1, borderColor: C.line }]}>
           <Text style={{ color: C.red, fontSize: 13.5 }}>{fiatError}</Text>
           <Text style={{ color: C.red, fontSize: 13.5, marginTop: 4 }}>{cryptoError}</Text>
@@ -277,7 +284,7 @@ const CurrencyList: React.FC<CurrencyListProps> = ({
 
   return (
     <View style={tw`flex-1`}>
-      <SectionHead count={rows.length} isLoading={isLoading} onRefresh={onRefresh} />
+      <SectionHead count={rows.length} isLoading={isLoading} onRefresh={onRefresh} onLayout={onSectionHeadLayout} />
 
       {activeError !== '' && (
         <View style={[tw`flex-row items-center justify-between rounded-xl p-3 mb-3`, { backgroundColor: 'rgba(229,72,77,0.14)', borderWidth: 1, borderColor: 'rgba(229,72,77,0.4)' }]}>

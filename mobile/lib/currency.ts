@@ -204,3 +204,53 @@ export function carryAmountInput(amountText: string, from: Currency | undefined,
   // formatAmount rounds like the list rows; its en-US grouping is re-applied for the input locale.
   return formatAmountInput(formatAmount(converted).replaceAll(',', ''), locale);
 }
+
+/** The decimal key to show on an in-app keypad, in the device's number format. */
+export function amountDecimalSeparator(locale?: string): string {
+  return numberSymbols(locale).decimal;
+}
+
+export interface AmountSelection { start: number; end: number }
+export interface AmountEdit { text: string; caret: number }
+
+function replaceAmountRange(amount: string, start: number, end: number, insert: string, locale?: string): AmountEdit {
+  const raw = amount.slice(0, start) + insert + amount.slice(end);
+  const rawCaret = start + insert.length;
+  const text = formatAmountInputWhileTyping(amount, raw, locale);
+  if (text === raw) return { text, caret: rawCaret };
+  // Formatting moves separators and adds or drops a leading 0, so the caret is re-placed by its count
+  // of other characters, shifted by however many the formatter added at the front.
+  const { group } = numberSymbols(locale);
+  const content = (part: string) => [...part].filter((char) => char !== group && !/\s/.test(char)).length;
+  const wanted = Math.max(0, content(raw.slice(0, rawCaret)) + content(text) - content(raw));
+  let caret = 0;
+  let seen = 0;
+  while (caret < text.length && seen < wanted) {
+    if (content(text[caret])) seen += 1;
+    caret += 1;
+  }
+  return { text, caret };
+}
+
+function clampSelection(amount: string, selection: AmountSelection | null): AmountSelection {
+  if (!selection) return { start: amount.length, end: amount.length };
+  const start = Math.max(0, Math.min(selection.start, amount.length));
+  const end = Math.max(start, Math.min(selection.end, amount.length));
+  return { start, end };
+}
+
+/** Keypad insert at the selection (replacing it); a null selection means the end of the text. */
+export function insertAmountInput(amount: string, selection: AmountSelection | null, key: string, locale?: string): AmountEdit {
+  const { start, end } = clampSelection(amount, selection);
+  return replaceAmountRange(amount, start, end, key, locale);
+}
+
+/** Keypad delete: removes the selection, or the character before the caret, skipping over a group separator. */
+export function eraseAmountInput(amount: string, selection: AmountSelection | null, locale?: string): AmountEdit {
+  const { start, end } = clampSelection(amount, selection);
+  if (start !== end) return replaceAmountRange(amount, start, end, '', locale);
+  if (start === 0) return { text: amount, caret: 0 };
+  const { group } = numberSymbols(locale);
+  const from = start > 1 && amount[start - 1] === group ? start - 2 : start - 1;
+  return replaceAmountRange(amount, from, start, '', locale);
+}

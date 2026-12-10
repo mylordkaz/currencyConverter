@@ -10,6 +10,8 @@ import {
   formatAmountInputWhileTyping,
   parseAmountInput,
   carryAmountInput,
+  insertAmountInput,
+  eraseAmountInput,
 } from '@/lib/currency';
 
 // Realistic rates. Fiat rate = units per 1 USD; crypto rate = USD price of 1 unit.
@@ -294,5 +296,42 @@ describe('carryAmountInput', () => {
     expect(carryAmountInput('abc', USD, EUR, 'en-US')).toBe('abc');
     expect(carryAmountInput('100', USD, undefined, 'en-US')).toBe('100');
     expect(carryAmountInput('100', USD, { ...EUR, rate: 0 }, 'en-US')).toBe('100');
+  });
+});
+
+describe('insertAmountInput / eraseAmountInput', () => {
+  it('appends when there is no selection', () => {
+    expect(insertAmountInput('1,000', null, '0', 'en-US')).toEqual({ text: '10,000', caret: 6 });
+    expect(eraseAmountInput('10,000', null, 'en-US')).toEqual({ text: '1,000', caret: 5 });
+  });
+
+  it('inserts at the caret and keeps the caret after the typed digit through regrouping', () => {
+    // "1,|000" + 5 → "15,000", caret after the 5.
+    expect(insertAmountInput('1,000', { start: 2, end: 2 }, '5', 'en-US')).toEqual({ text: '15,000', caret: 2 });
+    // "|1,000" + 2 → "21,000"
+    expect(insertAmountInput('1,000', { start: 0, end: 0 }, '2', 'en-US')).toEqual({ text: '21,000', caret: 1 });
+    // "1,000.|5" + "." is malformed: grouping drops for validation, caret stays after the second dot.
+    expect(insertAmountInput('1,000.5', { start: 6, end: 6 }, '.', 'en-US')).toEqual({ text: '1000..5', caret: 6 });
+  });
+
+  it('keeps the caret after a decimal typed first, so the next digit is a fraction', () => {
+    expect(insertAmountInput('', null, '.', 'en-US')).toEqual({ text: '0.', caret: 2 });
+    expect(insertAmountInput('0.', { start: 2, end: 2 }, '5', 'en-US')).toEqual({ text: '0.5', caret: 3 });
+  });
+
+  it('replaces a selection', () => {
+    // "1,[000].5" + 9 → "19.5"
+    expect(insertAmountInput('1,000.5', { start: 2, end: 5 }, '9', 'en-US')).toEqual({ text: '19.5', caret: 2 });
+    expect(eraseAmountInput('1,000.5', { start: 2, end: 5 }, 'en-US')).toEqual({ text: '1.5', caret: 1 });
+  });
+
+  it('deletes the digit before the caret, skipping a group separator', () => {
+    // "12,|345" deletes the 2 as well as the comma → "1,345", caret after the 1.
+    expect(eraseAmountInput('12,345', { start: 3, end: 3 }, 'en-US')).toEqual({ text: '1,345', caret: 1 });
+    expect(eraseAmountInput('12,345', { start: 0, end: 0 }, 'en-US')).toEqual({ text: '12,345', caret: 0 });
+  });
+
+  it('clamps a stale selection to the text', () => {
+    expect(insertAmountInput('12', { start: 9, end: 9 }, '3', 'en-US')).toEqual({ text: '123', caret: 3 });
   });
 });

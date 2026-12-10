@@ -6,7 +6,8 @@ import {
   TouchableOpacity,
   FlatList,
   TextInput,
-  Dimensions,
+  StyleSheet,
+  useWindowDimensions,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -26,18 +27,19 @@ interface AddCurrencyModalProps {
   onClose: () => void;
   onAddCurrency: (currency: Currency) => void;
   availableCurrencies: Currency[];
+  // Window offsets that confine the sheet to one page of the unfolded screen; full width when omitted.
+  pane?: { left: number; right: number };
 }
-
-const { height: windowHeight } = Dimensions.get('window');
-const MODAL_HEIGHT = windowHeight * 0.7;
 
 const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
   isVisible,
   onClose,
   onAddCurrency,
   availableCurrencies,
+  pane,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const modalHeight = useWindowDimensions().height * 0.7;
   const translateY = useSharedValue(0);
 
   useEffect(() => {
@@ -54,8 +56,8 @@ const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
       translateY.set(Math.max(0, e.translationY));
     })
     .onEnd((e) => {
-      if (e.translationY > MODAL_HEIGHT * 0.25 || e.velocityY > 800) {
-        translateY.set(withTiming(MODAL_HEIGHT, { duration: 200 }, (finished) => {
+      if (e.translationY > modalHeight * 0.25 || e.velocityY > 800) {
+        translateY.set(withTiming(modalHeight, { duration: 200 }, (finished) => {
           if (finished) runOnJS(closeModal)();
         }));
       } else {
@@ -98,12 +100,13 @@ const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
 
   return (
     <Modal visible={isVisible} animationType="slide" transparent>
-      <View style={[tw`flex-1 justify-end`, { backgroundColor: 'rgba(9,12,17,0.5)' }]}>
-        <TouchableOpacity style={tw`flex-1`} activeOpacity={1} onPress={closeModal} />
+      <View style={[tw`flex-1`, { backgroundColor: 'rgba(9,12,17,0.5)' }]}>
+        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={closeModal} />
         <Animated.View
           style={[
             tw`px-5 pb-5`,
-            { height: MODAL_HEIGHT, backgroundColor: C.panel2, borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: 1, borderBottomWidth: 0, borderColor: C.line },
+            { position: 'absolute', bottom: 0, left: pane?.left ?? 0, right: pane?.right ?? 0 },
+            { height: modalHeight, backgroundColor: C.panel2, borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: 1, borderBottomWidth: 0, borderColor: C.line },
             sheetStyle,
           ]}
         >
